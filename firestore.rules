@@ -1,0 +1,210 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection variationProgress (ID: "{ownerId}__{variationId}") -> fields:
+//   ownerId: string (required, immutable, 1..128),
+//   openingId: string (required, immutable, 1..64, ^[a-z0-9-]+$),
+//   variationId: string (required, immutable, 1..80, ^[a-z0-9-]+$),
+//   status: string (required, enum: learning | practicing | mastered),
+//   learnCompleted: bool (required),
+//   attempts: int (required, 0..100000),
+//   cleanRuns: int (required, 0..100000),
+//   bestAccuracy: number (required, 0..100),
+//   lastAccuracy: number (required, 0..100),
+//   streak: int (required, 0..10000),
+//   mistakesTotal: int (required, 0..1000000),
+//   lastPracticedAt: string (required, 10..40),
+//   masteredAt: string (required, 0..40),
+//   nextReviewAt: string (required, 10..40)
+// - Collection practiceSessions (ID: auto-generated) -> fields:
+//   ownerId: string (required, immutable, 1..128),
+//   openingId: string (required, immutable, 1..64, ^[a-z0-9-]+$),
+//   variationId: string (required, immutable, 1..80, ^[a-z0-9-]+$),
+//   mode: string (required, enum: learn | practice | drill),
+//   accuracy: number (required, 0..100),
+//   mistakes: int (required, 0..1000),
+//   hintsUsed: int (required, 0..1000),
+//   passed: bool (required),
+//   completedAt: string (required, 10..40)
+// - Collection userSettings (ID: "{userId}") -> fields:
+//   ownerId: string (required, immutable, == userId, 1..128),
+//   boardTheme: string (required, enum: green | walnut | slate | tournament),
+//   soundEnabled: bool (required),
+//   showCoordinates: bool (required),
+//   autoHintOnMistakes: bool (required),
+//   updatedAt: string (required, 10..40)
+//
+// Access Matrix:
+// - variationProgress: get/list/delete: owner (resource.data.ownerId == request.auth.uid);
+//   create: owner (request.resource.data.ownerId == request.auth.uid, ID matches ownerId__variationId, valid schema);
+//   update: owner (ownerId/openingId/variationId immutable, ID matches ownerId__variationId, valid schema).
+// - practiceSessions: get/list/delete: owner (resource.data.ownerId == request.auth.uid);
+//   create: owner (request.resource.data.ownerId == request.auth.uid, valid schema);
+//   update: denied (immutable history).
+// - userSettings: get/delete: owner (request.auth.uid == userId); list: denied;
+//   create: owner (request.resource.data.ownerId == userId, valid schema);
+//   update: owner (ownerId immutable, valid schema).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredAndOnlyAllowedFields(data, fields) {
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isSlug(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen && val.matches('^[a-z0-9-]+$');
+    }
+
+    function isIsoString(val) {
+      return val is string && val.size() >= 10 && val.size() <= 40;
+    }
+
+    function isValidVariationProgress(data) {
+      return hasRequiredAndOnlyAllowedFields(data, [
+          'ownerId',
+          'openingId',
+          'variationId',
+          'status',
+          'learnCompleted',
+          'attempts',
+          'cleanRuns',
+          'bestAccuracy',
+          'lastAccuracy',
+          'streak',
+          'mistakesTotal',
+          'lastPracticedAt',
+          'masteredAt',
+          'nextReviewAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && isSlug(data.openingId, 64)
+        && isSlug(data.variationId, 80)
+        && data.status in ['learning', 'practicing', 'mastered']
+        && data.learnCompleted is bool
+        && data.attempts is int
+        && data.attempts >= 0
+        && data.attempts <= 100000
+        && data.cleanRuns is int
+        && data.cleanRuns >= 0
+        && data.cleanRuns <= 100000
+        && data.bestAccuracy is number
+        && data.bestAccuracy >= 0
+        && data.bestAccuracy <= 100
+        && data.lastAccuracy is number
+        && data.lastAccuracy >= 0
+        && data.lastAccuracy <= 100
+        && data.streak is int
+        && data.streak >= 0
+        && data.streak <= 10000
+        && data.mistakesTotal is int
+        && data.mistakesTotal >= 0
+        && data.mistakesTotal <= 1000000
+        && isIsoString(data.lastPracticedAt)
+        && data.masteredAt is string
+        && data.masteredAt.size() <= 40
+        && isIsoString(data.nextReviewAt);
+    }
+
+    function isValidPracticeSession(data) {
+      return hasRequiredAndOnlyAllowedFields(data, [
+          'ownerId',
+          'openingId',
+          'variationId',
+          'mode',
+          'accuracy',
+          'mistakes',
+          'hintsUsed',
+          'passed',
+          'completedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && isSlug(data.openingId, 64)
+        && isSlug(data.variationId, 80)
+        && data.mode in ['learn', 'practice', 'drill']
+        && data.accuracy is number
+        && data.accuracy >= 0
+        && data.accuracy <= 100
+        && data.mistakes is int
+        && data.mistakes >= 0
+        && data.mistakes <= 1000
+        && data.hintsUsed is int
+        && data.hintsUsed >= 0
+        && data.hintsUsed <= 1000
+        && data.passed is bool
+        && isIsoString(data.completedAt);
+    }
+
+    function isValidUserSettings(data) {
+      return hasRequiredAndOnlyAllowedFields(data, [
+          'ownerId',
+          'boardTheme',
+          'soundEnabled',
+          'showCoordinates',
+          'autoHintOnMistakes',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.boardTheme in ['green', 'walnut', 'slate', 'tournament']
+        && data.soundEnabled is bool
+        && data.showCoordinates is bool
+        && data.autoHintOnMistakes is bool
+        && isIsoString(data.updatedAt);
+    }
+
+    match /variationProgress/{progressId} {
+      allow get, list, delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && progressId == request.auth.uid + '__' + request.resource.data.variationId
+        && isValidVariationProgress(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && progressId == request.auth.uid + '__' + request.resource.data.variationId
+        && areImmutableFieldsUnchanged(['ownerId', 'openingId', 'variationId'])
+        && isValidVariationProgress(request.resource.data);
+    }
+
+    match /practiceSessions/{sessionId} {
+      allow get, list, delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidPracticeSession(request.resource.data);
+      allow update: if false;
+    }
+
+    match /userSettings/{userId} {
+      allow get, delete: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && request.resource.data.ownerId == userId
+        && isValidUserSettings(request.resource.data);
+      allow update: if isOwner(userId)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidUserSettings(request.resource.data);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

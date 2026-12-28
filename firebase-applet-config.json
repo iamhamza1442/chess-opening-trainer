@@ -1,0 +1,11 @@
+{
+  "apiKey": "AIzaSyASFzWqAUGPG5d4HgkxiasaUhtx15NWirU",
+  "appId": "1:210026829874:web:fcec9832d851707a67842b",
+  "authDomain": "eminent-tangent-93x0l.firebaseapp.com",
+  "messagingSenderId": "210026829874",
+  "projectId": "eminent-tangent-93x0l",
+  "projectNumber": "210026829874",
+  "storageBucket": "eminent-tangent-93x0l.firebasestorage.app",
+  "version": "2",
+  "firestoreDatabaseId": "chess-openings-db"
+}

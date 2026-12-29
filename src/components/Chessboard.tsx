@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Chess, type Square } from 'chess.js';
-import type { BoardArrow, BoardThemeId, PieceSide } from '../types';
+import type { BoardArrow, BoardThemeId, PieceSide, SquareHighlight } from '../types';
 import { ChessPieceSvg } from './ChessPieces';
 
 interface ChessboardProps {
@@ -13,6 +13,7 @@ interface ChessboardProps {
   lastMove: { from: string; to: string } | null;
   wrongMove: { from: string; to: string } | null;
   arrows: BoardArrow[];
+  highlights?: SquareHighlight[];
   onMoveAttempt: (from: string, to: string) => void;
 }
 
@@ -37,12 +38,21 @@ export const Chessboard: React.FC<ChessboardProps> = ({
   lastMove,
   wrongMove,
   arrows,
+  highlights = [],
   onMoveAttempt,
 }) => {
   const boardRef = useRef<HTMLDivElement | null>(null);
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [draggingFrom, setDraggingFrom] = useState<string | null>(null);
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
+
+  const highlightMap = useMemo(() => {
+    const map = new Map<string, SquareHighlight>();
+    for (const h of highlights) {
+      map.set(h.square, h);
+    }
+    return map;
+  }, [highlights]);
 
   const chess = useMemo(() => {
     const c = new Chess();
@@ -196,6 +206,7 @@ export const Chessboard: React.FC<ChessboardProps> = ({
             const isLegalTarget = legalTargets.has(sq);
             const isCaptureTarget = legalTargets.get(sq) === true;
             const isBeingDragged = draggingFrom === sq;
+            const cueHighlight = highlightMap.get(sq);
 
             const showRankLabel = showCoordinates && fIdx === 0;
             const showFileLabel = showCoordinates && rIdx === 7;
@@ -211,6 +222,7 @@ export const Chessboard: React.FC<ChessboardProps> = ({
                   isSelected ? 'sq-selected' : '',
                   isWrong ? 'sq-wrong' : '',
                   isCheck ? 'sq-check' : '',
+                  cueHighlight ? `sq-cue sq-cue-${cueHighlight.kind}` : '',
                   canSelectPiece(sq) || isLegalTarget ? 'sq-interactive' : '',
                 ]
                   .filter(Boolean)
@@ -220,6 +232,11 @@ export const Chessboard: React.FC<ChessboardProps> = ({
               >
                 {showRankLabel && <span className="coord coord-rank">{rank}</span>}
                 {showFileLabel && <span className="coord coord-file">{file}</span>}
+                {cueHighlight && cueHighlight.label && (
+                  <span className={`sq-cue-badge badge-${cueHighlight.kind}`}>
+                    {cueHighlight.label}
+                  </span>
+                )}
 
                 {isLegalTarget && !isCaptureTarget && <span className="legal-dot" />}
                 {isLegalTarget && isCaptureTarget && <span className="legal-ring" />}
@@ -246,7 +263,7 @@ export const Chessboard: React.FC<ChessboardProps> = ({
               refY="2.1"
               orient="auto"
             >
-              <path d="M 0,0 L 4.2,2.1 L 0,4.2 z" fill="rgba(129, 182, 76, 0.88)" />
+              <path d="M 0,0 L 4.2,2.1 L 0,4.2 z" fill="rgba(129, 182, 76, 0.9)" />
             </marker>
             <marker
               id="arrow-head-hint"
@@ -256,7 +273,7 @@ export const Chessboard: React.FC<ChessboardProps> = ({
               refY="2.1"
               orient="auto"
             >
-              <path d="M 0,0 L 4.2,2.1 L 0,4.2 z" fill="rgba(240, 180, 62, 0.92)" />
+              <path d="M 0,0 L 4.2,2.1 L 0,4.2 z" fill="rgba(240, 180, 62, 0.94)" />
             </marker>
             <marker
               id="arrow-head-warning"
@@ -266,7 +283,27 @@ export const Chessboard: React.FC<ChessboardProps> = ({
               refY="2.1"
               orient="auto"
             >
-              <path d="M 0,0 L 4.2,2.1 L 0,4.2 z" fill="rgba(224, 90, 71, 0.9)" />
+              <path d="M 0,0 L 4.2,2.1 L 0,4.2 z" fill="rgba(224, 90, 71, 0.92)" />
+            </marker>
+            <marker
+              id="arrow-head-threat"
+              markerWidth="3.8"
+              markerHeight="3.8"
+              refX="2.2"
+              refY="1.9"
+              orient="auto"
+            >
+              <path d="M 0,0 L 3.8,1.9 L 0,3.8 z" fill="rgba(224, 90, 71, 0.78)" />
+            </marker>
+            <marker
+              id="arrow-head-plan"
+              markerWidth="3.8"
+              markerHeight="3.8"
+              refX="2.2"
+              refY="1.9"
+              orient="auto"
+            >
+              <path d="M 0,0 L 3.8,1.9 L 0,3.8 z" fill="rgba(101, 168, 230, 0.85)" />
             </marker>
           </defs>
           {arrows.map((arrow, idx) => {
@@ -275,28 +312,33 @@ export const Chessboard: React.FC<ChessboardProps> = ({
             const dx = end.x - start.x;
             const dy = end.y - start.y;
             const len = Math.hypot(dx, dy) || 1;
-            const shortenStart = 18;
-            const shortenEnd = 24;
+            const shortenStart = arrow.dashed ? 22 : 18;
+            const shortenEnd = arrow.dashed ? 26 : 24;
             const x1 = start.x + (dx / len) * shortenStart;
             const y1 = start.y + (dy / len) * shortenStart;
             const x2 = end.x - (dx / len) * shortenEnd;
             const y2 = end.y - (dy / len) * shortenEnd;
             const strokeColor =
               arrow.color === 'coach'
-                ? 'rgba(129, 182, 76, 0.88)'
+                ? 'rgba(129, 182, 76, 0.9)'
                 : arrow.color === 'hint'
-                  ? 'rgba(240, 180, 62, 0.92)'
-                  : 'rgba(224, 90, 71, 0.9)';
+                  ? 'rgba(240, 180, 62, 0.94)'
+                  : arrow.color === 'warning'
+                    ? 'rgba(224, 90, 71, 0.92)'
+                    : arrow.color === 'threat'
+                      ? 'rgba(224, 90, 71, 0.78)'
+                      : 'rgba(101, 168, 230, 0.85)';
 
             return (
               <line
-                key={`${arrow.from}-${arrow.to}-${idx}`}
+                key={`${arrow.from}-${arrow.to}-${arrow.color}-${idx}`}
                 x1={x1}
                 y1={y1}
                 x2={x2}
                 y2={y2}
                 stroke={strokeColor}
-                strokeWidth="15"
+                strokeWidth={arrow.dashed ? '11' : '15'}
+                strokeDasharray={arrow.dashed ? '18 14' : undefined}
                 strokeLinecap="round"
                 markerEnd={`url(#arrow-head-${arrow.color})`}
               />

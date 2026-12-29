@@ -9,6 +9,7 @@ import {
   ChevronLast,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Crosshair,
   Flame,
   HelpCircle,
@@ -19,6 +20,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  TrendingUp,
   Volume2,
   VolumeX,
   XCircle,
@@ -32,6 +34,7 @@ import type {
   OpeningVariation,
   PendingCompletion,
   PieceSide,
+  SquareHighlight,
   TrainingMode,
   VariationProgress,
 } from '../types';
@@ -78,6 +81,22 @@ interface CoachFeedback {
   headline: string;
   detail: string;
   concept?: string;
+  advantage?: string;
+  nextPlan?: string;
+}
+
+interface UserMoveInsight {
+  san: string;
+  moveNumber: number;
+  title: string;
+  explanation: string;
+  advantage?: string;
+  nextPlan?: string;
+}
+
+function formatEvalScore(score: number): string {
+  if (Math.abs(score) < 0.05) return '0.0';
+  return `${score > 0 ? '+' : ''}${score.toFixed(1)}`;
 }
 
 function computeVariationSteps(variation: OpeningVariation): ComputedLineStep[] {
@@ -152,6 +171,7 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
   const [showHintArrow, setShowHintArrow] = useState(false);
   const [wrongMoveFlash, setWrongMoveFlash] = useState<{ from: string; to: string } | null>(null);
   const [feedback, setFeedback] = useState<CoachFeedback | null>(null);
+  const [lastUserInsight, setLastUserInsight] = useState<UserMoveInsight | null>(null);
   const [runCompletion, setRunCompletion] = useState<
     (PendingCompletion & { savedToAccount: boolean }) | null
   >(null);
@@ -187,6 +207,7 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
       setShowClueText(false);
       setShowHintArrow(false);
       setWrongMoveFlash(null);
+      setLastUserInsight(null);
       setRunCompletion(null);
 
       if (targetMode === 'learn') {
@@ -197,13 +218,16 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
           concept: 'Guided Walkthrough',
         });
       } else if (targetMode === 'practice') {
+        const firstGoal =
+          opening.side === 'w' ? variation.moves[0]?.goal : variation.moves[1]?.goal;
         setFeedback({
           tone: 'neutral',
           headline: `Your turn as ${opening.side === 'w' ? 'White' : 'Black'}`,
           detail:
-            opening.side === 'w'
-              ? 'Play the opening move on the board. Use Clue or Show Move anytime if you get stuck.'
-              : 'Watch White’s opening move, then respond with the main-line reply.',
+            firstGoal ||
+            (opening.side === 'w'
+              ? 'Play the opening move on the board. Use Strategic Clue or Show Move anytime if you want help.'
+              : 'Watch White’s opening move, then respond with the main-line reply.'),
           concept: 'Interactive Sparring',
         });
       } else {
@@ -309,15 +333,17 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
       if (nextPly >= lineSteps.length) {
         void finishLine(mistakes, hintsUsed, mode);
       } else {
-        const stepInfo = variation.moves[currentPly];
+        const oppInfo = variation.moves[currentPly];
+        const nextUserInfo = variation.moves[nextPly];
         setFeedback({
           tone: 'neutral',
           headline: `Opponent played ${nextStep.san}`,
-          detail: stepInfo?.explanation || 'Your turn — find the main-line response.',
-          concept: 'Your Turn',
+          detail: oppInfo?.explanation || 'Your turn — find the main-line response.',
+          concept: 'Opponent Reply',
+          nextPlan: mode === 'practice' ? nextUserInfo?.goal : undefined,
         });
       }
-    }, 420);
+    }, 950);
 
     return () => {
       if (opponentTimerRef.current !== null) {
@@ -387,15 +413,56 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
     (mode === 'learn' || expectedNextStep?.color === playerSide);
 
   const arrows = useMemo<BoardArrow[]>(() => {
-    if (!expectedNextStep || runCompletion) return [];
-    if (mode === 'learn') {
-      return [{ from: expectedNextStep.from, to: expectedNextStep.to, color: 'coach' }];
+    const result: BoardArrow[] = [];
+    // Show subtle positional cue arrows in Learn & Practice (never in hint-free Drill exam)
+    if (mode !== 'drill' && !runCompletion && currentMoveMeta?.cueArrows) {
+      result.push(...currentMoveMeta.cueArrows);
     }
-    if (mode === 'practice' && showHintArrow && expectedNextStep.color === playerSide) {
-      return [{ from: expectedNextStep.from, to: expectedNextStep.to, color: 'hint' }];
+    if (!expectedNextStep || runCompletion) return result;
+    if (mode === 'learn') {
+      result.push({ from: expectedNextStep.from, to: expectedNextStep.to, color: 'coach' });
+    } else if (mode === 'practice' && showHintArrow && expectedNextStep.color === playerSide) {
+      result.push({ from: expectedNextStep.from, to: expectedNextStep.to, color: 'hint' });
+    }
+    return result;
+  }, [currentMoveMeta?.cueArrows, expectedNextStep, mode, playerSide, runCompletion, showHintArrow]);
+
+  const highlights = useMemo<SquareHighlight[]>(() => {
+    if (mode === 'drill' && !runCompletion) return [];
+    if (currentPly > 0 && currentMoveMeta?.highlights) {
+      return currentMoveMeta.highlights;
+    }
+    if (runCompletion && currentMoveMeta?.highlights) {
+      return currentMoveMeta.highlights;
     }
     return [];
-  }, [expectedNextStep, mode, playerSide, runCompletion, showHintArrow]);
+  }, [currentMoveMeta?.highlights, currentPly, mode, runCompletion]);
+
+  const liveEval = useMemo(() => {
+    // Walk backward from currentPly to find the latest annotated evalScore
+    for (let i = currentPly - 1; i >= 0; i -= 1) {
+      const score = variation.moves[i]?.evalScore;
+      if (typeof score === 'number') return score;
+    }
+    if (runCompletion && variation.outcome) {
+      return variation.outcome.evalScore;
+    }
+    return 0;
+  }, [currentPly, runCompletion, variation.moves, variation.outcome]);
+
+  const liveAdvantageLabel = useMemo(() => {
+    for (let i = currentPly - 1; i >= 0; i -= 1) {
+      const adv = variation.moves[i]?.advantage;
+      if (adv) return adv;
+    }
+    return variation.outcome ? variation.outcome.headline : 'Equal Starting Position';
+  }, [currentPly, variation.moves, variation.outcome]);
+
+  const evalFillPercent = useMemo(() => {
+    // Clamp [-3, +3] into [15%, 85%] bar fill from White's perspective
+    const clamped = Math.max(-3, Math.min(3, liveEval));
+    return Math.round(50 + (clamped / 3) * 35);
+  }, [liveEval]);
 
   const stepForwardLearn = useCallback(() => {
     if (mode !== 'learn') return;
@@ -451,13 +518,31 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
       setWrongMoveFlash(null);
 
       if (nextPly >= lineSteps.length) {
+        setLastUserInsight({
+          san: expectedNextStep.san,
+          moveNumber: Math.ceil(nextPly / 2),
+          title: playedMeta?.title ?? 'Accurate move!',
+          explanation: playedMeta?.explanation ?? 'Right on the book line.',
+          advantage: playedMeta?.advantage,
+          nextPlan: playedMeta?.nextPlan,
+        });
         void finishLine(mistakes, hintsUsed, mode);
       } else {
+        setLastUserInsight({
+          san: expectedNextStep.san,
+          moveNumber: Math.ceil(nextPly / 2),
+          title: playedMeta?.title ?? 'Accurate move!',
+          explanation: playedMeta?.explanation ?? 'Right on the book line.',
+          advantage: playedMeta?.advantage,
+          nextPlan: playedMeta?.nextPlan,
+        });
         setFeedback({
           tone: 'success',
           headline: `${expectedNextStep.san} — ${playedMeta?.title ?? 'Accurate move!'}`,
           detail: playedMeta?.explanation ?? 'Right on the book line.',
           concept: playedMeta?.concept,
+          advantage: playedMeta?.advantage,
+          nextPlan: playedMeta?.nextPlan,
         });
       }
       return;
@@ -613,6 +698,8 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
         headline: `Move 1: ${expectedNextStep?.san} — ${expectedMoveMeta.title}`,
         detail: expectedMoveMeta.explanation,
         concept: expectedMoveMeta.concept ?? 'Start Position',
+        advantage: expectedMoveMeta.advantage,
+        nextPlan: expectedMoveMeta.nextPlan,
       };
     }
     if (currentMoveMeta && currentPly > 0) {
@@ -622,6 +709,8 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
         headline: `${Math.ceil(currentPly / 2)}${step?.color === 'w' ? '.' : '...'} ${step?.san} — ${currentMoveMeta.title}`,
         detail: currentMoveMeta.explanation,
         concept: currentMoveMeta.concept,
+        advantage: currentMoveMeta.advantage,
+        nextPlan: currentMoveMeta.nextPlan,
       };
     }
     return {
@@ -652,6 +741,23 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
           </div>
         </div>
 
+        {/* Live Advantage & Eval Bar */}
+        {(mode !== 'drill' || runCompletion) && (
+          <div className="eval-advantage-strip" aria-label="Live positional advantage">
+            <div className="eval-meta-row">
+              <span className="eval-score-pill">
+                <TrendingUp size={13} />
+                <span>{formatEvalScore(liveEval)}</span>
+              </span>
+              <span className="eval-advantage-text">{liveAdvantageLabel}</span>
+            </div>
+            <div className="eval-track" aria-hidden="true">
+              <div className="eval-fill-white" style={{ width: `${evalFillPercent}%` }} />
+              <span className="eval-midline" />
+            </div>
+          </div>
+        )}
+
         <div className="board-frame">
           <Chessboard
             fen={currentFen}
@@ -663,9 +769,37 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
             lastMove={lastMove}
             wrongMove={wrongMoveFlash}
             arrows={arrows}
+            highlights={highlights}
             onMoveAttempt={handleMoveAttempt}
           />
         </div>
+
+        {(mode !== 'drill' || runCompletion) && (
+          <div className="cue-legend" aria-label="Visual cue guide">
+            {mode === 'learn' && (
+              <span className="legend-item">
+                <span className="legend-dot dot-cue-move" />
+                <span>Your Move</span>
+              </span>
+            )}
+            <span className="legend-item">
+              <span className="legend-dot dot-cue-control" />
+              <span>Gained / Controlled</span>
+            </span>
+            <span className="legend-item">
+              <span className="legend-dot dot-cue-target" />
+              <span>Target / Goal</span>
+            </span>
+            <span className="legend-item">
+              <span className="legend-dot dot-cue-danger" />
+              <span>Threat</span>
+            </span>
+            <span className="legend-item">
+              <span className="legend-line line-cue-plan" />
+              <span>Plan / Pressure</span>
+            </span>
+          </div>
+        )}
 
         <div className="player-strip player-strip-bottom">
           <div className="player-identity">
@@ -814,6 +948,40 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
               </div>
             </div>
 
+            {variation.outcome && (
+              <div className="outcome-summary-box">
+                <div className="outcome-header-row">
+                  <span className="eval-score-pill">
+                    <TrendingUp size={13} />
+                    <span>{formatEvalScore(variation.outcome.evalScore)}</span>
+                  </span>
+                  <span className="outcome-headline">{variation.outcome.headline}</span>
+                </div>
+
+                <div className="outcome-section">
+                  <div className="outcome-label">Advantage You Gained</div>
+                  <ul className="outcome-list">
+                    {variation.outcome.advantagePoints.map((pt) => (
+                      <li key={pt}>{pt}</li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="outcome-section">
+                  <div className="outcome-label">How the Game Advances Next</div>
+                  <ul className="outcome-list">
+                    {variation.outcome.howToAdvance.map((pt) => (
+                      <li key={pt}>{pt}</li>
+                    ))}
+                  </ul>
+                </div>
+
+                {variation.outcome.continuationPreview && (
+                  <p className="outcome-continuation">{variation.outcome.continuationPreview}</p>
+                )}
+              </div>
+            )}
+
             {!user && !runCompletion.savedToAccount && (
               <div className="save-prompt-box">
                 <p className="save-prompt-text">
@@ -885,50 +1053,86 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
             </div>
           </div>
         ) : (
-          displayedCoach && (
-            <div className={`coach-card tone-${displayedCoach.tone}`}>
-              <div className="coach-card-top">
-                <span className="coach-badge">
-                  <Sparkles size={13} />
-                  <span>{displayedCoach.concept || 'Coach Insight'}</span>
-                </span>
-                {mode === 'learn' && expectedNextStep && (
-                  <span className="next-move-chip">Next: {expectedNextStep.san}</span>
+          <>
+            {/* Persistent User Move Recap in Practice Mode so opponent replies never erase WHY your move worked */}
+            {mode === 'practice' && lastUserInsight && (
+              <div className="last-move-insight-card">
+                <div className="insight-top-row">
+                  <span className="insight-check-label">
+                    <CheckCircle2 size={13} />
+                    <span>
+                      You played {lastUserInsight.moveNumber}
+                      {playerSide === 'w' ? '.' : '...'} {lastUserInsight.san}
+                    </span>
+                  </span>
+                  {lastUserInsight.advantage && (
+                    <span className="advantage-badge">{lastUserInsight.advantage}</span>
+                  )}
+                </div>
+                <p className="insight-explanation">{lastUserInsight.explanation}</p>
+              </div>
+            )}
+
+            {displayedCoach && (
+              <div className={`coach-card tone-${displayedCoach.tone}`}>
+                <div className="coach-card-top">
+                  <span className="coach-badge">
+                    <Sparkles size={13} />
+                    <span>{displayedCoach.concept || 'Coach Insight'}</span>
+                  </span>
+                  {mode === 'learn' && expectedNextStep && (
+                    <span className="next-move-chip">Next: {expectedNextStep.san}</span>
+                  )}
+                  {mode === 'learn' && displayedCoach.advantage && (
+                    <span className="advantage-badge">{displayedCoach.advantage}</span>
+                  )}
+                </div>
+                <h2 className="coach-headline">{displayedCoach.headline}</h2>
+                <p className="coach-detail">{displayedCoach.detail}</p>
+
+                {displayedCoach.nextPlan && (
+                  <div className="next-plan-callout">
+                    <Compass size={14} className="next-plan-icon" />
+                    <span>
+                      <strong>{mode === 'practice' ? 'Your Goal Now: ' : 'How It Advances: '}</strong>
+                      {displayedCoach.nextPlan}
+                    </span>
+                  </div>
+                )}
+
+                {mode === 'practice' && isUsersTurn && (
+                  <div className="hint-actions">
+                    <button
+                      id="btn-coach-clue"
+                      type="button"
+                      className="btn-subtle"
+                      onClick={handleRequestClue}
+                    >
+                      <Lightbulb size={14} />
+                      <span>Strategic Clue</span>
+                    </button>
+                    <button
+                      id="btn-show-arrow"
+                      type="button"
+                      className="btn-subtle"
+                      onClick={handleRequestArrowHint}
+                    >
+                      <HelpCircle size={14} />
+                      <span>Show Move</span>
+                    </button>
+                  </div>
                 )}
               </div>
-              <h2 className="coach-headline">{displayedCoach.headline}</h2>
-              <p className="coach-detail">{displayedCoach.detail}</p>
-
-              {mode === 'practice' && isUsersTurn && (
-                <div className="hint-actions">
-                  <button
-                    id="btn-coach-clue"
-                    type="button"
-                    className="btn-subtle"
-                    onClick={handleRequestClue}
-                  >
-                    <Lightbulb size={14} />
-                    <span>Strategic Clue</span>
-                  </button>
-                  <button
-                    id="btn-show-arrow"
-                    type="button"
-                    className="btn-subtle"
-                    onClick={handleRequestArrowHint}
-                  >
-                    <HelpCircle size={14} />
-                    <span>Show Move</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          )
+            )}
+          </>
         )}
 
-        {/* Key Ideas Accordion / Compact List in Learn Mode */}
-        {mode === 'learn' && (
+        {/* Key Ideas visible in both Learn and Practice modes */}
+        {(mode === 'learn' || mode === 'practice') && (
           <div className="key-ideas-box">
-            <div className="section-label">Key Strategic Ideas</div>
+            <div className="section-label">
+              {mode === 'practice' ? 'Game Plan & Key Advantages' : 'Key Strategic Ideas'}
+            </div>
             <ul className="key-ideas-list">
               {variation.keyIdeas.map((idea) => (
                 <li key={idea}>{idea}</li>

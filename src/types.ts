@@ -10,6 +10,12 @@ export type DifficultyLevel = 'Beginner' | 'Intermediate' | 'Advanced';
 
 export type NavTab = 'train' | 'repertoire' | 'progress' | 'settings';
 
+export interface SquareHighlight {
+  square: string;
+  kind: 'control' | 'target' | 'danger' | 'goal';
+  label?: string;
+}
+
 export interface OpeningMoveStep {
   /** Standard Algebraic Notation (e.g. "Nf3", "O-O", "exd5") */
   san: string;
@@ -21,6 +27,26 @@ export interface OpeningMoveStep {
   clue?: string;
   /** Key motif tag (e.g. "Center Control", "King Safety", "Tactical Trap") */
   concept?: string;
+  /** Short badge describing the concrete advantage gained by this move */
+  advantage?: string;
+  /** Approximate positional evaluation from White's perspective (e.g. +0.8) */
+  evalScore?: number;
+  /** Plain-language goal shown before the player plays this move in Practice mode */
+  goal?: string;
+  /** 1-line explanation of how the game advances next */
+  nextPlan?: string;
+  /** Board squares to highlight after this move lands */
+  highlights?: SquareHighlight[];
+  /** Secondary arrows illustrating pressure, targets, or threats */
+  cueArrows?: BoardArrow[];
+}
+
+export interface VariationOutcome {
+  evalScore: number;
+  headline: string;
+  advantagePoints: string[];
+  howToAdvance: string[];
+  continuationPreview?: string;
 }
 
 export interface OpeningVariation {
@@ -31,6 +57,7 @@ export interface OpeningVariation {
   difficulty: DifficultyLevel;
   summary: string;
   keyIdeas: string[];
+  outcome?: VariationOutcome;
   moves: OpeningMoveStep[];
 }
 
@@ -100,5 +127,6 @@ export interface PendingCompletion {
 export interface BoardArrow {
   from: string;
   to: string;
-  color: 'coach' | 'hint' | 'warning';
+  color: 'coach' | 'hint' | 'warning' | 'threat' | 'plan';
+  dashed?: boolean;
 }

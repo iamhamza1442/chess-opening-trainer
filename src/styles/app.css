@@ -2360,3 +2360,129 @@ select {
   color: #e2f5c9;
   font-weight: 600;
 }
+
+/* ==================== EXPLORE / PLAY ON & ATTACK MODE ==================== */
+
+.explore-panel-card {
+  background: var(--bg-inset);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  border: 1px solid rgba(101, 168, 230, 0.42);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.explore-panel-card.is-checkmate {
+  border-color: rgba(240, 193, 90, 0.72);
+  background: linear-gradient(180deg, rgba(240, 193, 90, 0.14) 0%, var(--bg-inset) 100%);
+}
+
+.explore-badge {
+  color: #93c8f8;
+}
+
+.explore-panel-card.is-checkmate .explore-badge {
+  color: var(--accent-gold);
+}
+
+.explore-headline {
+  margin: 4px 0 3px;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+.explore-sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.explore-suggestion-box {
+  background: rgba(129, 182, 76, 0.12);
+  border: 1px solid rgba(129, 182, 76, 0.35);
+  border-radius: var(--radius-sm);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.explore-suggestion-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.explore-suggestion-reason {
+  margin: 0;
+  font-size: 12.2px;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.explore-mode-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  background: var(--bg-surface);
+  border-radius: var(--radius-sm);
+}
+
+.explore-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.explore-toggle-btn.is-active {
+  background: var(--bg-surface-elevated);
+  color: var(--text-primary);
+}
+
+.explore-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.inline-play-on-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: rgba(101, 168, 230, 0.16);
+  color: #9ad0ff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.inline-play-on-link:hover {
+  background: rgba(101, 168, 230, 0.28);
+  color: #fff;
+}
+
+.move-cell.is-explore-move {
+  color: #9ad0ff;
+}
+
+.move-cell.is-explore-move.is-current {
+  color: #fff;
+}

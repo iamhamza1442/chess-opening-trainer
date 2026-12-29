@@ -20,7 +20,11 @@ import {
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Swords,
   TrendingUp,
+  Undo2,
+  Users,
+  Bot,
   Volume2,
   VolumeX,
   XCircle,
@@ -40,6 +44,12 @@ import type {
 } from '../types';
 import { Chessboard } from './Chessboard';
 import { playBoardSound } from '../utils/sound';
+import {
+  analyzePosition,
+  findBestAttackMove,
+  findSparringReply,
+  type SuggestedMove,
+} from '../utils/attackEngine';
 
 interface TrainerWorkspaceProps {
   opening: ChessOpening;
@@ -95,6 +105,8 @@ interface UserMoveInsight {
 }
 
 function formatEvalScore(score: number): string {
+  if (score >= 90) return '1-0';
+  if (score <= -90) return '0-1';
   if (Math.abs(score) < 0.05) return '0.0';
   return `${score > 0 ? '+' : ''}${score.toFixed(1)}`;
 }
@@ -176,9 +188,17 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
     (PendingCompletion & { savedToAccount: boolean }) | null
   >(null);
 
+  // Explore / Play On past the end of the opening line
+  const [isExploring, setIsExploring] = useState(false);
+  const [exploreBaseFen, setExploreBaseFen] = useState<string | null>(null);
+  const [exploreSteps, setExploreSteps] = useState<ComputedLineStep[]>([]);
+  const [exploreAutoReply, setExploreAutoReply] = useState(true);
+  const [exploreSuggestion, setExploreSuggestion] = useState<SuggestedMove | null>(null);
+
   const opponentTimerRef = useRef<number | null>(null);
   const autoPlayTimerRef = useRef<number | null>(null);
   const wrongFlashTimerRef = useRef<number | null>(null);
+  const exploreBotTimerRef = useRef<number | null>(null);
 
   const clearTimers = useCallback(() => {
     if (opponentTimerRef.current !== null) {
@@ -192,6 +212,10 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
     if (wrongFlashTimerRef.current !== null) {
       window.clearTimeout(wrongFlashTimerRef.current);
       wrongFlashTimerRef.current = null;
+    }
+    if (exploreBotTimerRef.current !== null) {
+      window.clearTimeout(exploreBotTimerRef.current);
+      exploreBotTimerRef.current = null;
     }
   }, []);
 
@@ -209,6 +233,10 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
       setWrongMoveFlash(null);
       setLastUserInsight(null);
       setRunCompletion(null);
+      setIsExploring(false);
+      setExploreBaseFen(null);
+      setExploreSteps([]);
+      setExploreSuggestion(null);
 
       if (targetMode === 'learn') {
         setFeedback({
@@ -393,26 +421,52 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
   }, [finishLine, isAutoPlaying, lineSteps, mode, soundEnabled]);
 
   const currentFen = useMemo(() => {
+    if (isExploring) {
+      if (exploreSteps.length > 0) return exploreSteps[exploreSteps.length - 1].fenAfter;
+      return exploreBaseFen ?? lineSteps[lineSteps.length - 1]?.fenAfter ?? new Chess().fen();
+    }
     if (currentPly === 0) return new Chess().fen();
     return lineSteps[currentPly - 1]?.fenAfter ?? new Chess().fen();
-  }, [currentPly, lineSteps]);
+  }, [currentPly, exploreBaseFen, exploreSteps, isExploring, lineSteps]);
+
+  const exploreAnalysis = useMemo(() => {
+    if (!isExploring) return null;
+    return analyzePosition(currentFen);
+  }, [currentFen, isExploring]);
 
   const lastMove = useMemo(() => {
+    if (isExploring && exploreSteps.length > 0) {
+      const s = exploreSteps[exploreSteps.length - 1];
+      return { from: s.from, to: s.to };
+    }
     if (currentPly === 0) return null;
     const step = lineSteps[currentPly - 1];
     return step ? { from: step.from, to: step.to } : null;
-  }, [currentPly, lineSteps]);
+  }, [currentPly, exploreSteps, isExploring, lineSteps]);
 
   const expectedNextStep = currentPly < lineSteps.length ? lineSteps[currentPly] : null;
   const expectedMoveMeta = currentPly < variation.moves.length ? variation.moves[currentPly] : null;
   const currentMoveMeta = currentPly > 0 ? variation.moves[currentPly - 1] : null;
 
-  const isUsersTurn =
-    Boolean(expectedNextStep) &&
-    !runCompletion &&
-    (mode === 'learn' || expectedNextStep?.color === playerSide);
+  const isUsersTurn = isExploring
+    ? Boolean(
+        exploreAnalysis &&
+          !exploreAnalysis.isCheckmate &&
+          !exploreAnalysis.isStalemate &&
+          !exploreAnalysis.isDraw &&
+          (!exploreAutoReply || exploreAnalysis.turn === playerSide)
+      )
+    : Boolean(expectedNextStep) &&
+      !runCompletion &&
+      (mode === 'learn' || expectedNextStep?.color === playerSide);
 
   const arrows = useMemo<BoardArrow[]>(() => {
+    if (isExploring) {
+      if (exploreSuggestion) {
+        return [{ from: exploreSuggestion.from, to: exploreSuggestion.to, color: 'coach' }];
+      }
+      return [];
+    }
     const result: BoardArrow[] = [];
     // Show subtle positional cue arrows in Learn & Practice (never in hint-free Drill exam)
     if (mode !== 'drill' && !runCompletion && currentMoveMeta?.cueArrows) {
@@ -425,9 +479,24 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
       result.push({ from: expectedNextStep.from, to: expectedNextStep.to, color: 'hint' });
     }
     return result;
-  }, [currentMoveMeta?.cueArrows, expectedNextStep, mode, playerSide, runCompletion, showHintArrow]);
+  }, [
+    currentMoveMeta?.cueArrows,
+    expectedNextStep,
+    exploreSuggestion,
+    isExploring,
+    mode,
+    playerSide,
+    runCompletion,
+    showHintArrow,
+  ]);
 
   const highlights = useMemo<SquareHighlight[]>(() => {
+    if (isExploring) {
+      if (exploreSuggestion) {
+        return [{ square: exploreSuggestion.to, kind: 'goal', label: exploreSuggestion.isMate ? 'Mate!' : 'Idea' }];
+      }
+      return [];
+    }
     if (mode === 'drill' && !runCompletion) return [];
     if (currentPly > 0 && currentMoveMeta?.highlights) {
       return currentMoveMeta.highlights;
@@ -436,9 +505,12 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
       return currentMoveMeta.highlights;
     }
     return [];
-  }, [currentMoveMeta?.highlights, currentPly, mode, runCompletion]);
+  }, [currentMoveMeta?.highlights, currentPly, exploreSuggestion, isExploring, mode, runCompletion]);
 
   const liveEval = useMemo(() => {
+    if (isExploring && exploreAnalysis) {
+      return exploreAnalysis.evalScore;
+    }
     // Walk backward from currentPly to find the latest annotated evalScore
     for (let i = currentPly - 1; i >= 0; i -= 1) {
       const score = variation.moves[i]?.evalScore;
@@ -448,21 +520,116 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
       return variation.outcome.evalScore;
     }
     return 0;
-  }, [currentPly, runCompletion, variation.moves, variation.outcome]);
+  }, [currentPly, exploreAnalysis, isExploring, runCompletion, variation.moves, variation.outcome]);
 
   const liveAdvantageLabel = useMemo(() => {
+    if (isExploring && exploreAnalysis) {
+      return exploreAnalysis.headline;
+    }
     for (let i = currentPly - 1; i >= 0; i -= 1) {
       const adv = variation.moves[i]?.advantage;
       if (adv) return adv;
     }
     return variation.outcome ? variation.outcome.headline : 'Equal Starting Position';
-  }, [currentPly, variation.moves, variation.outcome]);
+  }, [currentPly, exploreAnalysis, isExploring, variation.moves, variation.outcome]);
 
   const evalFillPercent = useMemo(() => {
-    // Clamp [-3, +3] into [15%, 85%] bar fill from White's perspective
-    const clamped = Math.max(-3, Math.min(3, liveEval));
-    return Math.round(50 + (clamped / 3) * 35);
+    if (liveEval >= 90) return 100;
+    if (liveEval <= -90) return 0;
+    // Clamp [-4, +4] into [12%, 88%] bar fill from White's perspective
+    const clamped = Math.max(-4, Math.min(4, liveEval));
+    return Math.round(50 + (clamped / 4) * 38);
   }, [liveEval]);
+
+  const enterExploreMode = useCallback(() => {
+    clearTimers();
+    const endFen = lineSteps[lineSteps.length - 1]?.fenAfter ?? new Chess().fen();
+    setIsExploring(true);
+    setExploreBaseFen(endFen);
+    setExploreSteps([]);
+    setExploreSuggestion(null);
+    setCurrentPly(lineSteps.length);
+  }, [clearTimers, lineSteps]);
+
+  const exitExploreMode = useCallback(() => {
+    clearTimers();
+    setIsExploring(false);
+    setExploreBaseFen(null);
+    setExploreSteps([]);
+    setExploreSuggestion(null);
+  }, [clearTimers]);
+
+  const handleExploreReset = useCallback(() => {
+    clearTimers();
+    setExploreSteps([]);
+    setExploreSuggestion(null);
+  }, [clearTimers]);
+
+  const handleExploreUndo = useCallback(() => {
+    clearTimers();
+    setExploreSuggestion(null);
+    setExploreSteps((prev) => {
+      if (prev.length === 0) return prev;
+      // In vs. Coach Bot mode, undo back to the user's turn cleanly
+      if (exploreAutoReply && prev.length >= 2 && prev[prev.length - 1].color !== playerSide) {
+        return prev.slice(0, -2);
+      }
+      return prev.slice(0, -1);
+    });
+  }, [clearTimers, exploreAutoReply, playerSide]);
+
+  const handleExploreHint = useCallback(() => {
+    const suggestion = findBestAttackMove(currentFen);
+    if (!suggestion) return;
+    setExploreSuggestion(suggestion);
+  }, [currentFen]);
+
+  // Auto-reply sparring opponent in Explore mode when vs. Coach Bot is enabled
+  useEffect(() => {
+    if (!isExploring || !exploreAutoReply || !exploreAnalysis) return;
+    if (exploreAnalysis.isCheckmate || exploreAnalysis.isStalemate || exploreAnalysis.isDraw) return;
+    if (exploreAnalysis.turn === playerSide) return;
+
+    exploreBotTimerRef.current = window.setTimeout(() => {
+      const reply = findSparringReply(currentFen);
+      if (!reply) return;
+      const chess = new Chess(currentFen);
+      const moved = chess.move({
+        from: reply.from,
+        to: reply.to,
+        promotion: reply.promotion ?? 'q',
+      });
+      if (!moved) return;
+
+      playBoardSound(
+        chess.isCheckmate() ? 'success' : chess.inCheck() ? 'check' : moved.captured ? 'capture' : 'move',
+        soundEnabled
+      );
+
+      setExploreSuggestion(null);
+      setExploreSteps((prev) => [
+        ...prev,
+        {
+          ply: lineSteps.length + prev.length + 1,
+          san: moved.san,
+          from: moved.from,
+          to: moved.to,
+          fenAfter: chess.fen(),
+          fenBefore: currentFen,
+          color: moved.color,
+          captured: Boolean(moved.captured),
+          inCheck: chess.inCheck(),
+        },
+      ]);
+    }, 650);
+
+    return () => {
+      if (exploreBotTimerRef.current !== null) {
+        window.clearTimeout(exploreBotTimerRef.current);
+        exploreBotTimerRef.current = null;
+      }
+    };
+  }, [currentFen, exploreAnalysis, exploreAutoReply, isExploring, lineSteps.length, playerSide, soundEnabled]);
 
   const stepForwardLearn = useCallback(() => {
     if (mode !== 'learn') return;
@@ -499,6 +666,34 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
   }, [lineSteps.length, mode, runCompletion, stepBackwardLearn, stepForwardLearn]);
 
   const handleMoveAttempt = (from: string, to: string) => {
+    if (isExploring) {
+      const chess = new Chess(currentFen);
+      const moved = chess.move({ from, to, promotion: 'q' });
+      if (!moved) return;
+
+      playBoardSound(
+        chess.isCheckmate() ? 'success' : chess.inCheck() ? 'check' : moved.captured ? 'capture' : 'move',
+        soundEnabled
+      );
+
+      setExploreSuggestion(null);
+      setExploreSteps((prev) => [
+        ...prev,
+        {
+          ply: lineSteps.length + prev.length + 1,
+          san: moved.san,
+          from: moved.from,
+          to: moved.to,
+          fenAfter: chess.fen(),
+          fenBefore: currentFen,
+          color: moved.color,
+          captured: Boolean(moved.captured),
+          inCheck: chess.inCheck(),
+        },
+      ]);
+      return;
+    }
+
     if (!expectedNextStep || runCompletion) return;
     if (mode !== 'learn' && expectedNextStep.color !== playerSide) return;
 
@@ -662,22 +857,23 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
     return Math.round((completedUserMoves / totalAttempts) * 100);
   }, [completedUserMoves, mistakes, mode]);
 
-  // Group moves into pairs for Chess.com 2-column notation sheet
+  // Group moves into pairs for Chess.com 2-column notation sheet (includes free-play Explore moves)
   const moveRows = useMemo(() => {
+    const combined = isExploring ? [...lineSteps, ...exploreSteps] : lineSteps;
     const rows: {
       moveNumber: number;
       white?: ComputedLineStep;
       black?: ComputedLineStep;
     }[] = [];
-    for (let i = 0; i < lineSteps.length; i += 2) {
+    for (let i = 0; i < combined.length; i += 2) {
       rows.push({
         moveNumber: Math.floor(i / 2) + 1,
-        white: lineSteps[i],
-        black: lineSteps[i + 1],
+        white: combined[i],
+        black: combined[i + 1],
       });
     }
     return rows;
-  }, [lineSteps]);
+  }, [exploreSteps, isExploring, lineSteps]);
 
   const topPlayerIsWhite = orientation === 'b';
   const topLabel =
@@ -734,15 +930,17 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
           </div>
           <div className="strip-actions">
             <span className="progress-counter">
-              {mode === 'learn'
-                ? `Ply ${currentPly} / ${lineSteps.length}`
-                : `Move ${completedUserMoves} / ${totalUserMoves}`}
+              {isExploring
+                ? `Free Play +${exploreSteps.length}`
+                : mode === 'learn'
+                  ? `Ply ${currentPly} / ${lineSteps.length}`
+                  : `Move ${completedUserMoves} / ${totalUserMoves}`}
             </span>
           </div>
         </div>
 
         {/* Live Advantage & Eval Bar */}
-        {(mode !== 'drill' || runCompletion) && (
+        {(isExploring || mode !== 'drill' || runCompletion) && (
           <div className="eval-advantage-strip" aria-label="Live positional advantage">
             <div className="eval-meta-row">
               <span className="eval-score-pill">
@@ -763,7 +961,15 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
             fen={currentFen}
             orientation={orientation}
             interactive={isUsersTurn}
-            allowedSide={mode === 'learn' ? undefined : playerSide}
+            allowedSide={
+              isExploring
+                ? exploreAutoReply
+                  ? playerSide
+                  : undefined
+                : mode === 'learn'
+                  ? undefined
+                  : playerSide
+            }
             theme={boardTheme}
             showCoordinates={showCoordinates}
             lastMove={lastMove}
@@ -897,8 +1103,8 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
           </div>
         </div>
 
-        {/* Live Metrics Bar in Practice / Drill */}
-        {mode !== 'learn' && (
+        {/* Live Metrics Bar in Practice / Drill (hidden during Explore) */}
+        {!isExploring && mode !== 'learn' && (
           <div className="drill-metrics-bar">
             <div className="metric-pill">
               <span className="metric-label">Accuracy</span>
@@ -919,8 +1125,106 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
           </div>
         )}
 
-        {/* Coach Feedback / Completion Card */}
-        {runCompletion ? (
+        {/* Explore / Play On & Attack Panel */}
+        {isExploring && exploreAnalysis ? (
+          <div className={`explore-panel-card ${exploreAnalysis.isCheckmate ? 'is-checkmate' : ''}`}>
+            <div className="explore-header">
+              <div className="explore-title-group">
+                <span className="coach-badge explore-badge">
+                  <Swords size={13} />
+                  <span>{exploreAnalysis.isCheckmate ? 'Game Over!' : 'Free Play & Attack'}</span>
+                </span>
+                <h2 className="explore-headline">{exploreAnalysis.headline}</h2>
+                <p className="explore-sub">
+                  {exploreAnalysis.isCheckmate
+                    ? 'You turned the opening into a checkmating attack! Hit Reset to try another line.'
+                    : exploreAnalysis.isCheck
+                      ? `${exploreAnalysis.turn === 'w' ? 'White' : 'Black'} is in check — keep the pressure on!`
+                      : exploreAutoReply
+                        ? `Move any piece as ${playerSide === 'w' ? 'White' : 'Black'}. The sparring bot replies so you can practice hurting your opponent and chasing mate.`
+                        : `Both Sides mode: move either White or Black freely to test attacks and checkmate ideas.`}
+                </p>
+              </div>
+            </div>
+
+            {exploreSuggestion && (
+              <div className="explore-suggestion-box">
+                <div className="explore-suggestion-top">
+                  <span className="next-move-chip">
+                    {exploreSuggestion.isMate ? 'Checkmate!' : `Best Attack: ${exploreSuggestion.san}`}
+                  </span>
+                  <span className="eval-score-pill">
+                    <TrendingUp size={12} />
+                    <span>{formatEvalScore(exploreSuggestion.evalAfter)}</span>
+                  </span>
+                </div>
+                <p className="explore-suggestion-reason">{exploreSuggestion.reason}</p>
+              </div>
+            )}
+
+            <div className="explore-mode-toggle" role="group" aria-label="Explore opponent toggle">
+              <button
+                id="btn-explore-bot"
+                type="button"
+                className={`explore-toggle-btn ${exploreAutoReply ? 'is-active' : ''}`}
+                onClick={() => setExploreAutoReply(true)}
+              >
+                <Bot size={14} />
+                <span>vs. Sparring Bot</span>
+              </button>
+              <button
+                id="btn-explore-both"
+                type="button"
+                className={`explore-toggle-btn ${!exploreAutoReply ? 'is-active' : ''}`}
+                onClick={() => setExploreAutoReply(false)}
+              >
+                <Users size={14} />
+                <span>Move Both Sides</span>
+              </button>
+            </div>
+
+            <div className="explore-actions">
+              <button
+                id="btn-explore-hint"
+                type="button"
+                className="btn-primary"
+                disabled={exploreAnalysis.isCheckmate || exploreAnalysis.isStalemate || exploreAnalysis.isDraw}
+                onClick={handleExploreHint}
+              >
+                <Lightbulb size={15} />
+                <span>Best Attack Move</span>
+              </button>
+              <button
+                id="btn-explore-undo"
+                type="button"
+                className="btn-secondary"
+                disabled={exploreSteps.length === 0}
+                onClick={handleExploreUndo}
+              >
+                <Undo2 size={14} />
+                <span>Undo</span>
+              </button>
+              <button
+                id="btn-explore-reset"
+                type="button"
+                className="btn-secondary"
+                disabled={exploreSteps.length === 0}
+                onClick={handleExploreReset}
+              >
+                <RotateCcw size={14} />
+                <span>Reset</span>
+              </button>
+              <button
+                id="btn-explore-exit"
+                type="button"
+                className="btn-subtle"
+                onClick={exitExploreMode}
+              >
+                Back to Summary
+              </button>
+            </div>
+          </div>
+        ) : runCompletion ? (
           <div className={`completion-card ${runCompletion.earnedMastery ? 'is-mastered' : ''}`}>
             <div className="completion-top">
               {runCompletion.earnedMastery ? (
@@ -1008,11 +1312,20 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
             )}
 
             <div className="completion-actions">
+              <button
+                id="btn-play-on-explore"
+                type="button"
+                className="btn-primary btn-explore-launch"
+                onClick={enterExploreMode}
+              >
+                <Swords size={15} />
+                <span>Play On & Attack</span>
+              </button>
               {runCompletion.mode === 'learn' && (
                 <button
                   id="btn-advance-practice"
                   type="button"
-                  className="btn-primary"
+                  className="btn-secondary"
                   onClick={() => onSelectMode('practice')}
                 >
                   <span>Start Practice</span>
@@ -1023,7 +1336,7 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
                 <button
                   id="btn-advance-drill"
                   type="button"
-                  className="btn-primary"
+                  className="btn-secondary"
                   onClick={() => onSelectMode('drill')}
                 >
                   <Flame size={15} />
@@ -1034,10 +1347,10 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
                 <button
                   id="btn-next-recommended"
                   type="button"
-                  className="btn-primary"
+                  className="btn-secondary"
                   onClick={onNextRecommended}
                 >
-                  <span>Next Recommended Line</span>
+                  <span>Next Line</span>
                   <ArrowRight size={15} />
                 </button>
               )}
@@ -1146,7 +1459,20 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
           <div className="move-sheet-header">
             <span className="section-label">Move Sequence</span>
             <span className="move-sheet-meta">
-              {mode === 'learn' ? 'Click any move to inspect' : `${lineSteps.length} half-moves`}
+              {isExploring ? (
+                `${lineSteps.length} book + ${exploreSteps.length} free play`
+              ) : mode === 'learn' ? (
+                <button
+                  type="button"
+                  className="inline-play-on-link"
+                  onClick={enterExploreMode}
+                >
+                  <Swords size={12} />
+                  <span>Play on from end</span>
+                </button>
+              ) : (
+                `${lineSteps.length} half-moves`
+              )}
             </span>
           </div>
 
@@ -1155,9 +1481,19 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
               <tbody>
                 {moveRows.map((row) => {
                   const whiteVisible =
-                    mode === 'learn' || runCompletion !== null || (row.white && row.white.ply <= currentPly);
+                    isExploring ||
+                    mode === 'learn' ||
+                    runCompletion !== null ||
+                    (row.white && row.white.ply <= currentPly);
                   const blackVisible =
-                    mode === 'learn' || runCompletion !== null || (row.black && row.black.ply <= currentPly);
+                    isExploring ||
+                    mode === 'learn' ||
+                    runCompletion !== null ||
+                    (row.black && row.black.ply <= currentPly);
+                  const latestExplorePly =
+                    isExploring && exploreSteps.length > 0
+                      ? exploreSteps[exploreSteps.length - 1].ply
+                      : currentPly;
 
                   return (
                     <tr key={row.moveNumber}>
@@ -1166,8 +1502,8 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
                         {row.white && whiteVisible ? (
                           <button
                             type="button"
-                            className={`move-cell ${currentPly === row.white.ply ? 'is-current' : ''}`}
-                            disabled={mode !== 'learn' && !runCompletion}
+                            className={`move-cell ${latestExplorePly === row.white.ply ? 'is-current' : ''} ${row.white.ply > lineSteps.length ? 'is-explore-move' : ''}`}
+                            disabled={isExploring || (mode !== 'learn' && !runCompletion)}
                             onClick={() => {
                               setIsAutoPlaying(false);
                               setCurrentPly(row.white!.ply);
@@ -1184,8 +1520,8 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
                           blackVisible ? (
                             <button
                               type="button"
-                              className={`move-cell ${currentPly === row.black.ply ? 'is-current' : ''}`}
-                              disabled={mode !== 'learn' && !runCompletion}
+                              className={`move-cell ${latestExplorePly === row.black.ply ? 'is-current' : ''} ${row.black.ply > lineSteps.length ? 'is-explore-move' : ''}`}
+                              disabled={isExploring || (mode !== 'learn' && !runCompletion)}
                               onClick={() => {
                                 setIsAutoPlaying(false);
                                 setCurrentPly(row.black!.ply);
@@ -1206,7 +1542,7 @@ export const TrainerWorkspace: React.FC<TrainerWorkspaceProps> = ({
           </div>
 
           {/* VCR Controls for Learn mode or post-run review */}
-          {(mode === 'learn' || runCompletion) && (
+          {!isExploring && (mode === 'learn' || runCompletion) && (
             <div className="vcr-controls">
               <button
                 id="btn-vcr-start"
